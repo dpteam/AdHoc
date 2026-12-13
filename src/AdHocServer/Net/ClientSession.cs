@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
@@ -33,7 +34,8 @@ namespace Dpt.AdHoc.Net
         public readonly string Id;
         public readonly TcpClient Client;
         public readonly Socket Socket;
-        public readonly NetworkStream Stream;
+        public readonly Stream Stream;
+        public readonly bool IsEnet;
         public readonly byte[] RemoteIpBytes;
         public readonly string RemoteIp;
         public readonly int RemotePort;
@@ -93,11 +95,47 @@ namespace Dpt.AdHoc.Net
             _lastSendTicks = ConnectUtc.Ticks;
         }
 
+        /// <summary>
+        /// Session for a PPSSPP 2.0 player using the ENet/UDP transport ("AdhocUseUdp"): the
+        /// control protocol is byte-for-byte the same stream, so only the transport differs.
+        /// </summary>
+        /// <param name="stream">ENet peer wrapped as a stream.</param>
+        /// <param name="cfg">Server configuration.</param>
+        public ClientSession(EnetStream stream, Config cfg)
+        {
+            IsEnet = true;
+            Stream = stream;
+            Id = Guid.NewGuid().ToString("N").Substring(0, 10);
+
+            IPEndPoint ep = stream != null ? stream.RemoteEndPoint : null;
+            if (ep != null)
+            {
+                RemoteIpBytes = ep.Address.GetAddressBytes();
+                RemoteIp = Util.Ip(ep.Address);
+                RemotePort = ep.Port;
+            }
+            else
+            {
+                RemoteIpBytes = new byte[] { 0, 0, 0, 0 };
+                RemoteIp = "0.0.0.0";
+                RemotePort = 0;
+            }
+
+            ConnectUtc = DateTime.UtcNow;
+            _lastRecvTicks = ConnectUtc.Ticks;
+            _lastSendTicks = ConnectUtc.Ticks;
+        }
+
         public bool IsOpen
         {
             get
             {
                 if (Interlocked.CompareExchange(ref _closing, 0, 0) != 0) return false;
+                if (Client == null)
+                {
+                    EnetStream es = Stream as EnetStream;
+                    return es == null || !es.IsClosed;
+                }
                 try { return Client.Connected; }
                 catch { return false; }
             }
@@ -179,9 +217,9 @@ namespace Dpt.AdHoc.Net
         {
             if (Interlocked.Exchange(ref _closing, 1) != 0) return;
             _closeReason = reason == null ? "" : reason;
-            try { Socket.Shutdown(SocketShutdown.Both); } catch { }
+            try { if (Socket != null) Socket.Shutdown(SocketShutdown.Both); } catch { }
             try { Stream.Close(); } catch { }
-            try { Client.Close(); } catch { }
+            try { if (Client != null) Client.Close(); } catch { }
         }
 
         public void EnsureRxCapacity(int needed)

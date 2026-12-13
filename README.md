@@ -8,8 +8,8 @@
 Две веб-морды на разных портах, одно общее состояние:
 
 ```
-adhoc  27312   <-- PSP / PPSSPP (TCP, бинарный протокол)
-relay  27313   <-- PPSSPP packet relay (TCP, для NAT hairpin / строгих NAT)
+adhoc  27312   <-- PSP / PPSSPP (TCP + UDP/ENet, бинарный протокол)
+relay  27313   <-- PPSSPP packet relay (TCP + UDP/ENet, для NAT hairpin / строгих NAT)
 public 44501   <-- публичная доска: read-only, без MAC/IP/логов/модерации (это порт для проброса)
 admin  44502   <-- админка для локалки: кик, чат, баны, каталог, лог протокола
 ```
@@ -30,6 +30,9 @@ admin  44502   <-- админка для локалки: кик, чат, бан�
 - **Ретранслятор** (`aemu_postoffice`, TCP 27313): игровой трафик идёт через сервер —
   лечит NAT hairpin (игра через свой внешний IP), CGNAT и «два игрока за одним роутером».
   Подробности и настройка PPSSPP — [docs/RELAY.md](docs/RELAY.md).
+- **PPSSPP 2.0 и UDP**: тот же релей и control-протокол работают поверх ENet/UDP
+  (`AdhocUseUdp=Yes`), на тех же портах и одновременно с TCP — игроки на TCP и UDP видят
+  друг друга. Спецификация — [docs/RELAY-UDP.md](docs/RELAY-UDP.md).
 
 **Публичная доска (`44501`)**
 - Игры → группы → ники, кто во что играет, сколько времени в игре, кто хост.
@@ -83,6 +86,9 @@ run.cmd
 Если играете через свой внешний адрес и лобби «видит, но не коннектит» — включите
 **Настройки → Сеть → «Try to use server-provided packet relay» = Да** (см. [docs/RELAY.md](docs/RELAY.md)).
 
+> **PPSSPP 2.0**: галочку `AdhocUseUdp` можно включать — сервер принимает ENet/UDP на тех же
+> портах 27312/27313 одновременно с TCP. Для UDP нужны правила файрвола и на TCP, и на UDP.
+
 > .NET Framework 4.0+ (на XP SP3 — именно 4.0). Сборка стоковым `csc.exe`, без NuGet/MSBuild.
 
 ### Фаервол Windows
@@ -93,13 +99,16 @@ run.cmd
 tools\firewall.cmd
 ```
 
-Скрипт читает порты из `bin\config.ini` и создаёт входящие TCP-правила, привязанные к
-`AdHocServer.exe`:
+Скрипт читает порты из `bin\config.ini` и создаёт входящие правила, привязанные к
+`AdHocServer.exe` (TCP; для портов adhoc и relay — ещё и UDP, потому что PPSSPP 2.0 умеет
+ходить по ENet):
 
 | Правило | Порт | Источники |
 |---|---|---|
 | `DPT.PSP AdHoc` | 27312 | любые (игроки из интернета) |
+| `DPT.PSP AdHoc (UDP)` | 27312/udp | любые — PPSSPP 2.0 с `AdhocUseUdp` |
 | `DPT.PSP Relay` | 27313 | любые (игроки из интернета, если играют через релей) |
+| `DPT.PSP Relay (UDP)` | 27313/udp | любые — релей по ENet/UDP |
 | `DPT.PSP Public board` | 44501 | LAN/приватные (NPM рядом) |
 | `DPT.PSP Admin board` | 44502 | только LAN/приватные |
 
@@ -223,6 +232,9 @@ src/AdHocServer/
   Net/ClientSession.cs             TCP-сессия, буфер, send-lock
   Net/AdhocServer.cs               протокол, группы, чат, баны, таймауты
   Net/RelayServer.cs               aemu_postoffice relay (TCP 27313)
+  Net/EnetListener.cs              UDP/ENet-листенер (PPSSPP 2.0, AdhocUseUdp)
+  Net/EnetStream.cs                ENet-пир как Stream (общий код сессий)
+  Net/Enet/*.cs                    порт ENet на C# 4: протокол, пиры, хост
   Core/LocalNetwork.cs             адреса/шлюзы (детект NAT hairpin)
   Web/HttpCore.cs                  HTTP/1.1: запрос, ответ, keep-alive, chunked
   Web/WebServer.cs                 листенер, роль, прокси, статика, gzip, auth
@@ -244,7 +256,9 @@ tools/hold-relay.ps1               «держатель» PDP-сессии ре�
 tools/build_games_db.py            пересборка data/games.json из pspudb
 tools/build_adhoc.py               пересборка data/adhoc.json (какие игры точно с Ad Hoc)
 tools/test-web.ps1                 тест обеих досок (вычистка, подпись, replay, шифрование)
-tools/ci-test.ps1                  всё сразу: собрать, поднять сервер, прогнать три набора
+tools/test-enet.ps1                автономный тест ENet-ядра
+tools/test-enet-relay.ps1          сквозной тест UDP/ENet против настоящего сервера
+tools/ci-test.ps1                  всё сразу: собрать, поднять сервер, прогнать все наборы
 tools/admin-api.ps1                клиент админского API для PowerShell
 tools/firewall.cmd / .ps1          правила Windows Firewall для трёх портов
 tools/hold-client.ps1              «держатель» сессии для ручных проверок
@@ -253,6 +267,8 @@ docs/ARCHITECTURE.md               потоки, блокировки, отка�
 docs/API.md                        HTTP API
 docs/I18N.md                       языки интерфейса, как добавить свой
 docs/RELAY.md                      ретранслятор: зачем, как включить, протокол
+docs/RELAY-UDP.md                  UDP/ENet-транспорт релея: wire format, таймауты
+docs/PPSSPP-2.0.md                 что изменилось в Ad Hoc у PPSSPP 2.0
 docs/SERVER_LIST.md                /data.json и заявка в список серверов PPSSPP
 docs/SECURITY.md                   модель угроз, подпись/шифрование, reverse proxy
 .github/workflows/build.yml        CI: сборка + тесты + артефакт (релиз по тегу v*)

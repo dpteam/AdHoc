@@ -43,6 +43,7 @@ namespace Dpt.AdHoc.Net
         private readonly Dictionary<string, DateTime> _mixedHints = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
 
         private TcpListener _listener;
+        private EnetListener _enet;
         private Thread _acceptThread;
         private Thread _maintenanceThread;
         private volatile bool _running;
@@ -116,6 +117,7 @@ namespace Dpt.AdHoc.Net
                                     " (backlog " + _cfg.ListenBacklog.ToString(CultureInfo.InvariantCulture) + ")");
                     if (port != _cfg.AdhocPort)
                         Log.Warn("NET", "primary port " + _cfg.AdhocPort + " is busy, running on fallback " + port);
+                    if (_cfg.ServerUdpEnabled) StartEnet(port);
                     return true;
                 }
                 catch (Exception ex)
@@ -129,6 +131,85 @@ namespace Dpt.AdHoc.Net
 
             Log.Error("NET", "adhoc listener failed on every port. Last error: " + (last == null ? "unknown" : last.Message));
             return false;
+        }
+
+        /// <summary>
+        /// PPSSPP 2.0 with "AdhocUseUdp" sends adhocctl over ENet/UDP as well (that is how the
+        /// game logs in and finds lobbies), so the control port needs a UDP listener too.
+        /// The protocol inside the stream is unchanged, hence the shared session loop.
+        /// </summary>
+        private void StartEnet(int port)
+        {
+            EnetListener enet = new EnetListener(_cfg.MaxUsers);
+            enet.SessionOpened += OnEnetSessionOpened;
+            try
+            {
+                if (enet.Start(IPAddress.Any, port, "adhoc"))
+                {
+                    _enet = enet;
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("NET", "ENet listener failed: " + ex.Message);
+            }
+            try { enet.Dispose(); } catch { }
+        }
+
+        /// <summary>Admits an ENet client using the same limits as a TCP accept.</summary>
+        private void OnEnetSessionOpened(object sender, EnetSessionEventArgs e)
+        {
+            EnetStream stream = e.Stream;
+            IPEndPoint ep = e.Remote;
+            string ip = ep != null ? Util.Ip(ep.Address) : "0.0.0.0";
+
+            if (IsBanned(ip))
+            {
+                Log.Warn("NET", "rejected banned ip " + ip + " (enet)");
+                stream.Close("banned");
+                return;
+            }
+
+            int perIp;
+            int online;
+            lock (_state.Sync)
+            {
+                online = _state.Sessions.Count;
+                perIp = CountIpLocked(ip);
+            }
+
+            if (online >= _cfg.MaxUsers)
+            {
+                Log.Warn("NET", "rejected " + ip + ": server full (" + online + "/" + _cfg.MaxUsers + ") (enet)");
+                stream.Close("full");
+                return;
+            }
+
+            if (perIp >= _cfg.MaxUsersPerIp)
+            {
+                Log.Warn("NET", "rejected " + ip + ": too many sessions from this ip (" + perIp + ") (enet)");
+                stream.Close("per-ip");
+                return;
+            }
+
+            ClientSession session = new ClientSession(stream, _cfg);
+            _state.SessionOpened(session);
+            _app.Stats.NoteConnection();
+            Interlocked.Increment(ref _acceptedTotal);
+            Log.Info("NET", "enet connection #" + Interlocked.Read(ref _acceptedTotal).ToString(CultureInfo.InvariantCulture) +
+                            " from " + ip + ":" + session.RemotePort + " id=" + session.Id +
+                            " (online " + online + "/" + _cfg.MaxUsers + ")");
+
+            Thread t = new Thread(SessionLoop);
+            t.IsBackground = true;
+            t.Name = "adhoc-" + session.Id;
+            try { t.Start(session); }
+            catch (Exception ex)
+            {
+                Log.Error("NET", "cannot start session thread: " + ex.Message);
+                CloseSession(session, "thread-start-failed", false);
+            }
         }
 
         public bool Restart()
@@ -153,6 +234,8 @@ namespace Dpt.AdHoc.Net
 
             try { if (_listener != null) _listener.Stop(); } catch { }
             _listener = null;
+            try { if (_enet != null) _enet.Dispose(); } catch { }
+            _enet = null;
 
             List<ClientSession> sessions = _state.AllSessionsSnapshot();
             for (int i = 0; i < sessions.Count; i++)

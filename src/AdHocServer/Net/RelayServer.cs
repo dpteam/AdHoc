@@ -44,7 +44,7 @@ namespace Dpt.AdHoc.Net
         private sealed class RelayConn
         {
             public TcpClient Client;
-            public NetworkStream Stream;
+            public Stream Stream;
             public string Id;
             public string RemoteIp = "0.0.0.0";
             public int RemotePort;
@@ -55,6 +55,7 @@ namespace Dpt.AdHoc.Net
             public ushort Dport;
             public string Name = "";
             public int Kind;
+            public bool IsEnet;
             public volatile RelayConn Peer;
             public volatile bool WaitingAccept;
             public volatile bool Closed;
@@ -106,6 +107,7 @@ namespace Dpt.AdHoc.Net
 
         private TcpListener _listener;
         private UdpClient _udpProbe;
+        private EnetListener _enet;
         private Thread _acceptThread;
         private Thread _maintenanceThread;
         private volatile bool _running;
@@ -228,8 +230,83 @@ namespace Dpt.AdHoc.Net
                 return false;
             }
 
-            StartUdpProbe(bind, port);
+            if (_cfg.RelayUdpEnabled) StartEnet(bind, port);
+            else StartUdpProbe(bind, port);
             return true;
+        }
+
+        /// <summary>
+        /// PPSSPP 2.0 can carry the very same postoffice relay over ENet/UDP ("AdhocUseUdp").
+        /// UDP may share the TCP port number, so we bind the same port; the client's ENet peer
+        /// is wrapped into an <see cref="EnetStream"/> and handled by the normal session loop.
+        /// A failure here is not fatal: TCP players keep working.
+        /// </summary>
+        private void StartEnet(IPAddress bind, int port)
+        {
+            EnetListener enet = new EnetListener(_cfg.RelayUdpMaxPeers);
+            enet.SessionOpened += OnEnetSessionOpened;
+            try
+            {
+                if (enet.Start(bind, port, "relay"))
+                {
+                    _enet = enet;
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("RELAY", "ENet listener failed: " + ex.Message);
+            }
+            try { enet.Dispose(); } catch { }
+        }
+
+        /// <summary>Admits an ENet peer using the same limits as a TCP accept.</summary>
+        private void OnEnetSessionOpened(object sender, EnetSessionEventArgs e)
+        {
+            EnetStream stream = e.Stream;
+            IPEndPoint ep = e.Remote;
+            string ip = ep != null ? Util.Ip(ep.Address) : "0.0.0.0";
+            int remotePort = ep != null ? ep.Port : 0;
+
+            bool allowed;
+            lock (_sync)
+            {
+                if (SessionCount >= _cfg.RelayMaxSessions) allowed = false;
+                else
+                {
+                    int count;
+                    _perIp.TryGetValue(ip, out count);
+                    allowed = count < _cfg.RelayMaxPerIp;
+                }
+            }
+
+            if (!allowed)
+            {
+                Log.Warn("RELAY", "rejecting enet " + ip + ": limit reached (sessions " + SessionCount +
+                                  "/" + _cfg.RelayMaxSessions + ")");
+                stream.Close("limit");
+                return;
+            }
+
+            RelayConn conn = new RelayConn();
+            conn.IsEnet = true;
+            conn.Stream = stream;
+            conn.Id = Guid.NewGuid().ToString("N").Substring(0, 8);
+            conn.RemoteIp = ip;
+            conn.RemotePort = remotePort;
+
+            Interlocked.Increment(ref _active);
+            Interlocked.Increment(ref _totalConnections);
+
+            Thread t = new Thread(ConnectionLoop);
+            t.IsBackground = true;
+            t.Name = "relay-" + conn.Id;
+            try { t.Start(conn); }
+            catch (Exception ex)
+            {
+                Log.Error("RELAY", "cannot start enet relay thread: " + ex.Message);
+                conn.Close("thread-start-failed");
+            }
         }
 
         private static IPAddress ResolveBind(string text)
@@ -291,6 +368,8 @@ namespace Dpt.AdHoc.Net
             _listener = null;
             try { if (_udpProbe != null) _udpProbe.Close(); } catch { }
             _udpProbe = null;
+            try { if (_enet != null) _enet.Dispose(); } catch { }
+            _enet = null;
 
             List<RelayConn> all;
             lock (_sync) { all = new List<RelayConn>(_sessions.Values); }
@@ -1056,7 +1135,7 @@ namespace Dpt.AdHoc.Net
 
         public string StatusLine()
         {
-            return "relay tcp/" + _port + " | sessions " + SessionCount + "/" + _cfg.RelayMaxSessions +
+            return "relay " + (_enet != null ? "tcp+udp/" : "tcp/") + _port + " | sessions " + SessionCount + "/" + _cfg.RelayMaxSessions +
                    " | pairs " + Interlocked.Read(ref _ptpPairs) +
                    " | pdp " + Interlocked.Read(ref _pdpFrames) + " (" + Interlocked.Read(ref _pdpDrops) + " dropped)" +
                    " | in " + Util.HumanSize(Interlocked.Read(ref _bytesIn)) +

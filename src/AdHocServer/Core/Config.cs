@@ -24,6 +24,7 @@ namespace Dpt.AdHoc.Core
         public int ListenBacklog = 128;
         public int MaxUsers = 256;
         public int MaxUsersPerIp = 16;
+        public bool ServerUdpEnabled = true;
         public int UserTimeoutSec = 25;
         public int SendTimeoutMs = 5000;
         public int ReadTimeoutMs = 1000;
@@ -91,6 +92,8 @@ namespace Dpt.AdHoc.Core
         public int RelayLifetimeSeconds = 43200;
         public int RelayMaxPdpBytes = 16384;
         public bool RelayUdpProbe = true;
+        public bool RelayUdpEnabled = true;
+        public int RelayUdpMaxPeers = 1024;
         public bool RelayPortTranslation = true;
 
         // ---- limits / abuse ----
@@ -154,6 +157,7 @@ namespace Dpt.AdHoc.Core
             c.ListenBacklog = GetInt(kv, "server.listenBacklog", c.ListenBacklog);
             c.MaxUsers = GetInt(kv, "server.maxUsers", c.MaxUsers);
             c.MaxUsersPerIp = GetInt(kv, "server.maxUsersPerIp", c.MaxUsersPerIp);
+            c.ServerUdpEnabled = GetBool(kv, "server.udpEnabled", c.ServerUdpEnabled);
             c.UserTimeoutSec = GetInt(kv, "server.userTimeoutSec", c.UserTimeoutSec);
             c.SendTimeoutMs = GetInt(kv, "server.sendTimeoutMs", c.SendTimeoutMs);
             c.ReadTimeoutMs = GetInt(kv, "server.readTimeoutMs", c.ReadTimeoutMs);
@@ -210,6 +214,8 @@ namespace Dpt.AdHoc.Core
             c.RelayLifetimeSeconds = GetInt(kv, "relay.lifetimeSeconds", c.RelayLifetimeSeconds);
             c.RelayMaxPdpBytes = GetInt(kv, "relay.maxPdpBytes", c.RelayMaxPdpBytes);
             c.RelayUdpProbe = GetBool(kv, "relay.udpProbe", c.RelayUdpProbe);
+            c.RelayUdpEnabled = GetBool(kv, "relay.udpEnabled", c.RelayUdpEnabled);
+            c.RelayUdpMaxPeers = GetInt(kv, "relay.udpMaxPeers", c.RelayUdpMaxPeers);
             c.RelayPortTranslation = GetBool(kv, "relay.portTranslation", c.RelayPortTranslation);
 
             c.MaxFailedLoginsPerIp = GetInt(kv, "limits.maxFailedLoginsPerIp", c.MaxFailedLoginsPerIp);
@@ -251,6 +257,7 @@ namespace Dpt.AdHoc.Core
             RelayIdleSeconds = Clamp(RelayIdleSeconds, 5, 86400);
             RelayLifetimeSeconds = Clamp(RelayLifetimeSeconds, 60, 172800);
             RelayMaxPdpBytes = Clamp(RelayMaxPdpBytes, 512, 65536);
+            RelayUdpMaxPeers = Clamp(RelayUdpMaxPeers, 1, 4096);
             ListenBacklog = Clamp(ListenBacklog, 8, 4096);
             MaxUsers = Clamp(MaxUsers, 1, 4096);
             MaxUsersPerIp = Clamp(MaxUsersPerIp, 1, 4096);
@@ -482,6 +489,9 @@ namespace Dpt.AdHoc.Core
             sb.AppendLine("listenBacklog=128");
             sb.AppendLine("maxUsers=256");
             sb.AppendLine("maxUsersPerIp=16");
+            sb.AppendLine("; PPSSPP 2.0 can log in and find lobbies over ENet/UDP (AdhocUseUdp=Yes).");
+            sb.AppendLine("; The same port number is used for UDP; TCP stays available for older clients.");
+            sb.AppendLine("udpEnabled=true");
             sb.AppendLine("; Idle session is dropped after this many seconds without traffic");
             sb.AppendLine("userTimeoutSec=25");
             sb.AppendLine("sendTimeoutMs=5000");
@@ -574,7 +584,12 @@ namespace Dpt.AdHoc.Core
             sb.AppendLine("; PPSSPP clients may differ in Network -> Port offset (0 on desktop, 10000 on Android).");
             sb.AppendLine("; Translate ports by that delta so their sessions match; false = strict aemu behaviour.");
             sb.AppendLine("portTranslation=true");
-            sb.AppendLine("; Log a hint if PPSSPP uses UDP/ENet relay mode (AdhocUseUdp=Yes) which we do not speak");
+            sb.AppendLine("; PPSSPP 2.0 relay over ENet/UDP (AdhocUseUdp=Yes) on the same port number.");
+            sb.AppendLine("; TCP is served at the same time, so older clients and UDP clients can play together.");
+            sb.AppendLine("udpEnabled=true");
+            sb.AppendLine("; ENet peer slots (one per postoffice socket, 5-10 per player)");
+            sb.AppendLine("udpMaxPeers=1024");
+            sb.AppendLine("; Only used when udpEnabled=false: log a hint for players who turned UDP on");
             sb.AppendLine("udpProbe=true");
             sb.AppendLine();
             sb.AppendLine("[limits]");

@@ -120,6 +120,7 @@ $rules = @(
         Port   = $portAdhoc
         Remote = $(if ($AdhocLanOnly) { $lanRemote } else { $anyRemote })
         Note   = 'SceNetAdhocctl control port (PPSSPP)'
+        Udp    = $true
     },
     @{
         Name   = 'DPT.PSP Public board'
@@ -141,6 +142,7 @@ if ($relayEnabled) {
         Port   = $portRelay
         Remote = $(if ($AdhocLanOnly) { $lanRemote } else { $anyRemote })
         Note   = 'PPSSPP packet relay (aemu_postoffice, TCP)'
+        Udp    = $true
     }
 }
 
@@ -155,12 +157,7 @@ function Remove-Rule([string]$name) {
     }
 }
 
-function Add-Rule($rule) {
-    $name = $rule.Name
-    $port = $rule.Port
-    $remote = $rule.Remote
-    $note = $rule.Note
-
+function Add-OneRule([string]$name, [int]$port, [string]$protocol, [string[]]$remote, [string]$note) {
     Remove-Rule $name
 
     if ($Remove) { return }
@@ -171,7 +168,7 @@ function Add-Rule($rule) {
             Description  = 'DPT.PSP AdHoc Server - ' + $note
             Direction    = 'Inbound'
             Action       = 'Allow'
-            Protocol     = 'TCP'
+            Protocol     = $protocol
             LocalPort    = $port
             RemoteAddress = $remote
             Profile      = 'Any'
@@ -180,10 +177,19 @@ function Add-Rule($rule) {
         if (Test-Path $exe) { $params['Program'] = $exe }
         New-NetFirewallRule @params | Out-Null
     } else {
-        $cmd = 'netsh advfirewall firewall add rule name="' + $name + '" dir=in action=allow protocol=TCP localport=' + $port + ' profile=any enable=yes'
+        $cmd = 'netsh advfirewall firewall add rule name="' + $name + '" dir=in action=allow protocol=' + $protocol + ' localport=' + $port + ' profile=any enable=yes'
         if (Test-Path $exe) { $cmd += ' program="' + $exe + '"' }
         if ($remote -notcontains 'Any') { $cmd += ' remoteip=' + ($remote -join ',') }
         Invoke-Expression $cmd | Out-Null
+    }
+}
+
+function Add-Rule($rule) {
+    Add-OneRule $rule.Name $rule.Port 'TCP' $rule.Remote $rule.Note
+
+    # PPSSPP 2.0 can speak ENet/UDP on the same port number; a TCP rule does not cover it.
+    if ($rule.Udp) {
+        Add-OneRule ($rule.Name + ' (UDP)') $rule.Port 'UDP' $rule.Remote ($rule.Note + ' over UDP/ENet')
     }
 }
 
@@ -192,7 +198,7 @@ function Add-Rule($rule) {
 if ($Remove) {
     Add-Line 'Removing DPT.PSP firewall rules...' 
 } else {
-    Add-Line 'Adding inbound TCP rules...'
+    Add-Line 'Adding inbound TCP rules (plus UDP for the adhoc/relay ports)...'
 }
 
 foreach ($rule in $rules) {

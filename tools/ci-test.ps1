@@ -60,7 +60,9 @@ $suites = @(
     @{ name = 'protocol'; script = 'tools\test-client.ps1' },
     @{ name = 'relay';    script = 'tools\test-relay.ps1'  },
     @{ name = 'relay-idle'; script = 'tools\test-relay-idle.ps1' },
-    @{ name = 'web';      script = 'tools\test-web.ps1'    }
+    @{ name = 'web';      script = 'tools\test-web.ps1'    },
+    @{ name = 'enet';     script = 'tools\test-enet.ps1'   },
+    @{ name = 'enet-relay'; script = 'tools\test-enet-relay.ps1' }
 )
 
 $failed = @()
